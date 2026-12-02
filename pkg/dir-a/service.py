@@ -3,3 +3,7 @@
 
 def name() -> str:
     return "dir-a"
+
+
+def app_queue_test() -> str:
+    return "dir-a-app-merge-queue"
