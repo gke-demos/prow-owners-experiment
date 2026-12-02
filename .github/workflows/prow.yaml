@@ -5,9 +5,9 @@ on:
   issue_comment:
     types: [created]
   # Safe because neither job checks out or executes PR head code:
-  # - check-ready-issue checks out the base branch (main) only.
-  # - prow checks out cncf/prow-github-actions at the pinned SHA and reads
-  #   OWNERS strictly from main.
+  # - check-ready-issue checks out the default branch (main) only.
+  # - prow runs cncf/prow-github-actions at the pinned SHA without checkout and
+  #   reads OWNERS strictly from the base branch via the GitHub API.
   pull_request_target:
     types: [opened, reopened, edited, synchronize, ready_for_review, labeled, unlabeled]
   pull_request_review:
@@ -45,15 +45,22 @@ jobs:
     outputs:
       allowed: ${{ steps.verify.outputs.allowed }}
     steps:
-      - name: Checkout base branch scripts only
+      - name: Mint GitHub App token
+        id: app-token
+        if: ${{ vars.PROW_APP_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PROW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PROW_APP_PRIVATE_KEY }}
+      - name: Checkout default branch scripts only
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Verify linked ready-for-pr issue
         id: verify
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
           REOPEN_ATTEMPT: ${{ github.event_name == 'issue_comment' }}
         run: .github/scripts/prow/check-ready-issue.sh
@@ -67,15 +74,41 @@ jobs:
       github.event_name != 'merge_group' &&
       (needs.check-ready-issue.result == 'skipped' ||
        (needs.check-ready-issue.result == 'success' && needs.check-ready-issue.outputs.allowed == 'true'))
-    uses: cncf/prow-github-actions/.github/workflows/prow.yml@a192ee15687d4ede4d553ff0929b2b296666afd7 # v3.5.0
-    with:
-      prow-commands: /assign /unassign /cc /uncc /auto-cc /approve /lgtm /hold /close /reopen /lock /retitle /milestone /remove /area /kind /prio /triage /label /lifecycle /stage /status /help /good-first-issue /check-required-labels /retest /test /ok-to-test /label-sync
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint GitHub App token
+        id: app-token
+        if: >-
+          vars.PROW_APP_CLIENT_ID != '' &&
+          (github.event_name != 'pull_request_review' ||
+           github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PROW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PROW_APP_PRIVATE_KEY }}
+      - name: Run Prow GitHub Actions
+        uses: cncf/prow-github-actions@a192ee15687d4ede4d553ff0929b2b296666afd7 # v3.5.0
+        with:
+          github-token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          prow-commands: /assign /unassign /cc /uncc /auto-cc /approve /lgtm /hold /close /reopen /lock /retitle /milestone /remove /area /kind /prio /triage /label /lifecycle /stage /status /help /good-first-issue /check-required-labels /retest /test /ok-to-test /label-sync
+          jobs: lgtm
 
   label-sync:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
-    uses: cncf/prow-github-actions/.github/workflows/prow.yml@a192ee15687d4ede4d553ff0929b2b296666afd7 # v3.5.0
-    with:
-      jobs: label-sync
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint GitHub App token
+        id: app-token
+        if: ${{ vars.PROW_APP_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PROW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PROW_APP_PRIVATE_KEY }}
+      - name: Sync labels from .github/prow.yaml
+        uses: cncf/prow-github-actions@a192ee15687d4ede4d553ff0929b2b296666afd7 # v3.5.0
+        with:
+          github-token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          jobs: label-sync
 
   merge-queue-status:
     if: github.event_name == 'merge_group'
@@ -83,8 +116,10 @@ jobs:
     permissions:
       statuses: write
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Checkout default branch scripts only
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Pass prow/lgtm on temporary Merge Queue commit
         env:
